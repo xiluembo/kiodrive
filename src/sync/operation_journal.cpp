@@ -16,6 +16,7 @@
 #include "kio/kio_backend.h"
 #include "mounts/mount_registry.h"
 
+#include <QDateTime>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -229,12 +230,17 @@ QUuid OperationJournal::beginUpload(const QUuid &mountId,
     op.itemId = itemId;
     op.type = QStringLiteral("upload");
     op.state = OperationState::Prepared;
-    op.idempotencyKey = QStringLiteral("upload:%1:%2").arg(itemId.toString(QUuid::WithoutBraces), remotePath);
+    // A second edit to the same item and path is a new operation, not a
+    // replay. Retries of this operation must reuse its persisted key.
+    op.idempotencyKey = QStringLiteral("upload:%1").arg(op.id.toString(QUuid::WithoutBraces));
     QJsonObject payload;
     payload.insert(QStringLiteral("local"), localPath);
     payload.insert(QStringLiteral("remote"), remotePath);
     op.payloadJson = QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact));
-    m_store->insertOperation(op);
+    if (!m_store->insertOperation(op)) {
+        Q_EMIT operationFailed(op.id, m_store->lastError());
+        return op.id;
+    }
 
     QFile file(localPath);
     if (!file.open(QIODevice::ReadOnly)) {
@@ -242,7 +248,13 @@ QUuid OperationJournal::beginUpload(const QUuid &mountId,
         Q_EMIT operationFailed(op.id, QStringLiteral("Cannot read local file"));
         return op.id;
     }
+    const auto mtime = QFileInfo(file).lastModified().toSecsSinceEpoch();
     const QByteArray data = file.readAll();
+    if (file.error() != QFileDevice::NoError) {
+        m_store->updateOperationState(op.id, OperationState::Failed);
+        Q_EMIT operationFailed(op.id, file.errorString());
+        return op.id;
+    }
     file.close();
 
     const auto mount = m_mounts->mount(mountId);
@@ -273,7 +285,21 @@ QUuid OperationJournal::beginUpload(const QUuid &mountId,
         Q_EMIT operationFailed(op.id, result.errorString);
         return op.id;
     }
-    m_store->updateItemSyncState(itemId, ItemSyncState::InSync);
+    auto item = m_store->itemById(itemId);
+    if (!item) {
+        m_store->updateOperationState(op.id, OperationState::Failed);
+        Q_EMIT operationFailed(op.id, QStringLiteral("Uploaded item missing from metadata"));
+        return op.id;
+    }
+    item->size = data.size();
+    item->mtime = mtime;
+    item->syncState = ItemSyncState::InSync;
+    if (!m_store->upsertItem(*item)) {
+        const auto error = m_store->lastError();
+        m_store->updateOperationState(op.id, OperationState::Failed);
+        Q_EMIT operationFailed(op.id, error);
+        return op.id;
+    }
     m_store->updateOperationState(op.id, OperationState::Committed);
     Q_EMIT operationCompleted(op.id);
     return op.id;

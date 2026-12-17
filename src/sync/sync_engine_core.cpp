@@ -647,18 +647,7 @@ void SyncEngineCore::onLocalChange(const LocalChange &change)
     }
 
     qCInfo(KIODRIVE_SYNC_LOG) << "Uploading local edit" << relative << "->" << remotePath;
-    m_localMonitor->suppressPath(change.path);
-    QTimer::singleShot(0, this, [this, mountId, itemId, path = change.path, remotePath, relative]() {
-        m_journal->beginUpload(mountId, itemId, path, remotePath);
-        if (m_placeholders) {
-            m_placeholders->setInSync(relative, true);
-        }
-        QTimer::singleShot(750, this, [this, path]() {
-            if (m_localMonitor) {
-                m_localMonitor->unsuppressPath(path);
-            }
-        });
-    });
+    maybeUploadAfterClose(relative);
 }
 
 void SyncEngineCore::rememberPendingRemove(const PendingRemove &pending)
@@ -926,7 +915,7 @@ void SyncEngineCore::maybeUploadAfterClose(const QString &relativePath)
     }
 
     const auto item = m_store->itemById(itemId);
-    if (!item) {
+    if (!item || item->syncState == ItemSyncState::Uploading) {
         return;
     }
 
@@ -943,14 +932,8 @@ void SyncEngineCore::maybeUploadAfterClose(const QString &relativePath)
     }
     QTimer::singleShot(0, this, [this, mountId, itemId, absolute, remotePath, relativePath]() {
         m_journal->beginUpload(mountId, itemId, absolute, remotePath);
-        if (auto updated = m_store->itemById(itemId)) {
-            QFileInfo fi(absolute);
-            updated->size = fi.size();
-            updated->mtime = fi.lastModified().toSecsSinceEpoch();
-            updated->syncState = ItemSyncState::InSync;
-            m_store->upsertItem(*updated);
-        }
-        if (m_placeholders) {
+        const auto updated = m_store->itemById(itemId);
+        if (m_placeholders && updated && updated->syncState == ItemSyncState::InSync) {
             m_placeholders->setInSync(relativePath, true);
         }
         QTimer::singleShot(750, this, [this, absolute]() {
