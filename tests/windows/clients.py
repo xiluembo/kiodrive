@@ -47,7 +47,8 @@ def execute(client, cwd, step, is_dir):
     src = Path(step.source)
     env.update(KD_SRC=str(src), KD_DEST=str(Path(step.destination)) if step.destination else "",
                KD_LEAF=src.name, KD_ACTION=step.action, KD_BATCH=";".join(step.batch))
-    system = Path(env["SystemRoot"]) / "System32"
+    # Windows os.environ is case-insensitive; dict.copy() is not.
+    system = Path(os.environ["SYSTEMROOT"]) / "System32"
     if client == "cmd":
         action = "tree" if step.action == "copy" and is_dir and not step.batch else step.action
         if step.batch:
