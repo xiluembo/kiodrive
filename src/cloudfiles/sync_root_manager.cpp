@@ -21,11 +21,15 @@ namespace KIODrive
 {
 
 SyncRootManager::SyncRootManager()
-    : m_providerName(QStringLiteral("KIODrive"))
+    : SyncRootManager(QDir(QStandardPaths::writableLocation(QStandardPaths::HomeLocation)).filePath(QStringLiteral("KIO")))
+{
+}
+
+SyncRootManager::SyncRootManager(const QString &rootPath)
+    : m_syncRootPath(rootPath)
+    , m_providerName(QStringLiteral("KIODrive"))
     , m_providerGuid(QUuid(QStringLiteral("a3b7c1d2-4e5f-6789-abcd-ef0123456789")))
 {
-    const QString home = QStandardPaths::writableLocation(QStandardPaths::HomeLocation);
-    m_syncRootPath = QDir(home).filePath(QStringLiteral("KIO"));
 }
 
 QString SyncRootManager::syncRootPath() const
@@ -53,7 +57,7 @@ bool SyncRootManager::ensureSyncRootDirectory()
     return true;
 }
 
-bool SyncRootManager::registerSyncRoot()
+bool SyncRootManager::registerSyncRoot(bool requireFresh)
 {
     if (!ensureSyncRootDirectory()) {
         return false;
@@ -78,6 +82,10 @@ bool SyncRootManager::registerSyncRoot()
                                           &registration,
                                           &policies,
                                           CF_REGISTER_FLAG_NONE);
+    if (requireFresh && hr != S_OK) {
+        qCCritical(KIODRIVE_CFAPI_LOG) << "Expected a fresh sync root" << Qt::hex << static_cast<quint32>(hr);
+        return false;
+    }
     if (FAILED(hr) && hr != HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)) {
         qCWarning(KIODRIVE_CFAPI_LOG) << "CfRegisterSyncRoot failed" << Qt::hex << static_cast<quint32>(hr)
                                       << "- continuing with local namespace only";
@@ -88,6 +96,7 @@ bool SyncRootManager::registerSyncRoot()
     qCInfo(KIODRIVE_CFAPI_LOG) << "Registered sync root" << m_syncRootPath;
     return true;
 #else
+    Q_UNUSED(requireFresh);
     m_registered = true;
     return true;
 #endif

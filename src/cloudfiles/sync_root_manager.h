@@ -33,13 +33,14 @@ class SyncRootManager
 {
 public:
     SyncRootManager();
+    explicit SyncRootManager(const QString &rootPath);
 
     QString syncRootPath() const;
     QString providerId() const;
     QString syncRootId() const;
 
     bool ensureSyncRootDirectory();
-    bool registerSyncRoot();
+    bool registerSyncRoot(bool requireFresh = false);
     bool unregisterSyncRoot();
     /**
      * Connect CFAPI callbacks. @p callbackTable must be a CF_CALLBACK_REGISTRATION

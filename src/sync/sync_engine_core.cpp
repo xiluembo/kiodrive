@@ -62,23 +62,43 @@ QString SyncEngineCore::databasePath() const
 
 bool SyncEngineCore::start()
 {
-    m_store = std::make_unique<MetadataStore>(databasePath());
+    return startImpl(databasePath(), std::make_unique<SyncRootManager>(), false);
+}
+
+bool SyncEngineCore::startIsolated(const QTemporaryDir &directory)
+{
+    if (!directory.isValid() || !QDir(directory.path()).isEmpty()) {
+        return false;
+    }
+    return startImpl(directory.filePath(QStringLiteral("metadata.sqlite")),
+                     std::make_unique<SyncRootManager>(directory.filePath(QStringLiteral("sync"))),
+                     true);
+}
+
+bool SyncEngineCore::startImpl(const QString &database, std::unique_ptr<SyncRootManager> root, bool isolated)
+{
+    m_store = std::make_unique<MetadataStore>(database);
     if (!m_store->open()) {
         qCCritical(KIODRIVE_LOG) << "Cannot open metadata store";
         return false;
     }
 
-    m_syncRoot = std::make_unique<SyncRootManager>();
+    m_syncRoot = std::move(root);
     if (!m_syncRoot->ensureSyncRootDirectory()) {
         return false;
     }
     // Registration may fail on unpackaged builds without identity; directory still usable for tests.
-    m_syncRoot->registerSyncRoot();
+    if (!m_syncRoot->registerSyncRoot(isolated)) {
+        return false;
+    }
 
     m_mounts = std::make_unique<MountRegistry>(m_store.get(), m_syncRoot->syncRootPath());
     m_mounts->rebuildRouter();
 
     m_credentials = std::make_unique<CredentialBroker>();
+    if (isolated) {
+        m_credentials->setInMemoryOnly(true);
+    }
     m_backend = std::make_unique<KioBackend>();
     m_backend->setCredentialBroker(m_credentials.get());
     m_placeholders = std::make_unique<PlaceholderManager>(m_syncRoot->syncRootPath());
@@ -128,7 +148,9 @@ bool SyncEngineCore::start()
     connect(m_localMonitor.get(), &LocalChangeMonitor::changeDetected, this, &SyncEngineCore::onLocalChange);
 
     m_journal->recoverIncomplete();
-    m_localMonitor->start(m_syncRoot->syncRootPath());
+    if (!m_localMonitor->start(m_syncRoot->syncRootPath()) && isolated) {
+        return false;
+    }
 #ifdef Q_OS_WIN
     if (!m_syncRoot->connectCallbacks(CloudFilesCallbacks::registrationTable(), m_callbacks->callbackContext())) {
         qCCritical(KIODRIVE_LOG) << "Cloud Files provider is not connected; Explorer cannot open"

@@ -20,6 +20,7 @@
 #include <QObject>
 #include <QSet>
 #include <QString>
+#include <QTemporaryDir>
 #include <QUuid>
 #include <QVector>
 
@@ -50,6 +51,8 @@ public:
     ~SyncEngineCore() override;
 
     bool start();
+    /** Fresh, empty, caller-owned directory. Caller must unregister the root after stop(). */
+    bool startIsolated(const QTemporaryDir &directory);
     void stop();
 
     MetadataStore *metadataStore() const;
@@ -118,6 +121,7 @@ private:
     };
 
     QString databasePath() const;
+    bool startImpl(const QString &database, std::unique_ptr<SyncRootManager> root, bool isolated);
     bool resolveRelativeToItem(const QString &relativePath, QUuid *mountId, QUuid *itemId, QString *remotePath) const;
     void maybeUploadAfterClose(const QString &relativePath);
     /** Shared remote rename used by CFAPI completion and FS create/remove correlation. */
