@@ -67,6 +67,9 @@ int serve(QCoreApplication &app, SyncEngineCore &engine, const QTemporaryDir &sa
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
+    // A completed KIO job may release the last QEventLoopLocker. The
+    // provider's lifetime belongs to the runner pipe, not the set of jobs.
+    QCoreApplication::setQuitLockEnabled(false);
     const HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
     if (argc != 1 || GetFileType(input) != FILE_TYPE_PIPE) {
         qCritical("Run via tests/windows/run.py");

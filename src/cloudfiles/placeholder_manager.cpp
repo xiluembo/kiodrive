@@ -74,14 +74,22 @@ bool PlaceholderManager::createPlaceholders(const QString &parentRelativePath,
         infos.push_back(info);
     }
 
+    DWORD processed = 0;
     const HRESULT hr = CfCreatePlaceholders(reinterpret_cast<LPCWSTR>(QDir::toNativeSeparators(parentPath).utf16()),
                                             infos.data(),
                                             static_cast<DWORD>(infos.size()),
                                             CF_CREATE_FLAG_NONE,
-                                            nullptr);
-    if (FAILED(hr)) {
-        qCWarning(KIODRIVE_CFAPI_LOG) << "CfCreatePlaceholders failed" << Qt::hex << hr;
+                                            &processed);
+    if (FAILED(hr) || processed != static_cast<DWORD>(infos.size())) {
+        qCWarning(KIODRIVE_CFAPI_LOG) << "CfCreatePlaceholders processed" << processed << "of" << infos.size()
+                                      << "hr" << Qt::hex << hr;
         return false;
+    }
+    for (qsizetype i = 0; i < infos.size(); ++i) {
+        if (FAILED(infos.at(i).Result)) {
+            qCWarning(KIODRIVE_CFAPI_LOG) << "Cannot create placeholder" << names.at(i) << Qt::hex << infos.at(i).Result;
+            return false;
+        }
     }
     return true;
 #else
