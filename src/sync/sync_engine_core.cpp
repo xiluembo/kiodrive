@@ -547,6 +547,9 @@ void SyncEngineCore::onLocalChange(const LocalChange &change)
         pending.remotePath = remotePath;
         pending.fileName = QFileInfo(change.path).fileName();
         if (const auto item = m_store->itemById(itemId)) {
+            if (item->syncState == ItemSyncState::DeletedRemote) {
+                return; // CFAPI already accounted for this removal.
+            }
             pending.size = item->size;
             pending.isDirectory = item->kind == ItemKind::Directory;
         }
@@ -757,6 +760,36 @@ void SyncEngineCore::flushPendingCreate(const QString &absolutePath)
             m_localMonitor->unsuppressPath(path);
         }
     });
+
+#ifdef Q_OS_WIN
+    // An NTFS move into the watched tree can emit only ADDED for its top
+    // directory. Discover one level of previously unseen children; child
+    // directories will in turn be processed after normal move correlation.
+    const auto created = m_store->itemById(itemId);
+    if (!pending.itemId.isNull() || !created || created->syncState != ItemSyncState::InSync) {
+        return;
+    }
+    const auto plainEntry = [](const QString &path) {
+        const auto native = QDir::toNativeSeparators(path);
+        const DWORD attrs = GetFileAttributesW(reinterpret_cast<LPCWSTR>(native.utf16()));
+        return attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_REPARSE_POINT);
+    };
+    if (!plainEntry(pending.absolutePath)) {
+        return;
+    }
+    const auto children = QDir(pending.absolutePath).entryInfoList(QDir::AllEntries | QDir::Hidden
+                                                                   | QDir::NoDotAndDotDot | QDir::NoSymLinks);
+    for (const QFileInfo &child : children) {
+        const QString path = child.absoluteFilePath();
+        if (!plainEntry(path) || m_pendingCreates.contains(PathUtils::normalizedPathKey(path))) {
+            continue;
+        }
+        const QString remote = pending.remotePath + QLatin1Char('/') + child.fileName();
+        if (!m_store->itemByRemotePath(pending.mountId, remote)) {
+            onLocalChange({LocalChangeType::Created, path, {}});
+        }
+    }
+#endif
 }
 
 bool SyncEngineCore::tryConsumePendingRemoveAsMove(const QString &destAbsolutePath,

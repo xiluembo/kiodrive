@@ -134,6 +134,12 @@ void LocalChangeMonitor::enqueueDebounced(LocalChangeType type, const QString &a
 
     LocalChange change;
     change.type = type;
+    // Copying children touches their parent's timestamps. Preserve the create:
+    // a plain directory modification carries no mkdir/import semantics.
+    const auto pending = m_pending.constFind(absolutePath);
+    if (type == LocalChangeType::Modified && pending != m_pending.cend() && pending->type == LocalChangeType::Created) {
+        change.type = LocalChangeType::Created;
+    }
     change.path = absolutePath;
     change.optionalNewPath = optionalNewPath;
     m_pending.insert(absolutePath, change);

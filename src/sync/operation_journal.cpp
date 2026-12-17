@@ -214,6 +214,16 @@ QUuid OperationJournal::beginDelete(const QUuid &mountId, const QUuid &itemId, c
         return op.id;
     }
     m_store->updateItemSyncState(itemId, ItemSyncState::DeletedRemote);
+    if (!isFile) {
+        // KIO removes the tree in one job, not one notification per child.
+        const auto subtree = m_store->itemsWithRemotePathPrefix(mountId, remotePath);
+        const QString childPrefix = remotePath + QLatin1Char('/');
+        for (const auto &child : subtree) {
+            if (child.remotePath.startsWith(childPrefix)) {
+                m_store->updateItemSyncState(child.id, ItemSyncState::DeletedRemote);
+            }
+        }
+    }
     m_store->updateOperationState(op.id, OperationState::Committed);
     Q_EMIT operationCompleted(op.id);
     return op.id;
