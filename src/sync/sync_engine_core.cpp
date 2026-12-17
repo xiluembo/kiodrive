@@ -571,6 +571,10 @@ void SyncEngineCore::onLocalChange(const LocalChange &change)
         return;
     }
 
+    if (!PathUtils::isSafeImportPath(m_syncRoot->syncRootPath(), change.path)) {
+        qCWarning(KIODRIVE_SYNC_LOG) << "Ignoring missing or redirected local path" << change.path;
+        return;
+    }
     QFileInfo info(change.path);
     if (!info.exists()) {
         qCWarning(KIODRIVE_SYNC_LOG) << "Local change path missing on disk" << change.path;
@@ -724,7 +728,7 @@ void SyncEngineCore::flushPendingCreate(const QString &absolutePath)
     const PendingCreate pending = it.value();
     m_pendingCreates.erase(it);
 
-    if (!QFileInfo::exists(pending.absolutePath)) {
+    if (!PathUtils::isSafeImportPath(m_syncRoot->syncRootPath(), pending.absolutePath)) {
         qCInfo(KIODRIVE_SYNC_LOG) << "Flush create cancelled (path gone)" << pending.relativePath;
         return;
     }
@@ -774,7 +778,7 @@ void SyncEngineCore::flushPendingCreate(const QString &absolutePath)
         const DWORD attrs = GetFileAttributesW(reinterpret_cast<LPCWSTR>(native.utf16()));
         return attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_REPARSE_POINT);
     };
-    if (!plainEntry(pending.absolutePath)) {
+    if (!PathUtils::isSafeImportPath(m_syncRoot->syncRootPath(), pending.absolutePath) || !plainEntry(pending.absolutePath)) {
         return;
     }
     const auto children = QDir(pending.absolutePath).entryInfoList(QDir::AllEntries | QDir::Hidden
@@ -964,7 +968,9 @@ void SyncEngineCore::maybeUploadAfterClose(const QString &relativePath)
         m_localMonitor->suppressPath(absolute);
     }
     QTimer::singleShot(0, this, [this, mountId, itemId, absolute, remotePath, relativePath]() {
-        m_journal->beginUpload(mountId, itemId, absolute, remotePath);
+        if (PathUtils::isSafeImportPath(m_syncRoot->syncRootPath(), absolute)) {
+            m_journal->beginUpload(mountId, itemId, absolute, remotePath);
+        }
         const auto updated = m_store->itemById(itemId);
         if (m_placeholders && updated && updated->syncState == ItemSyncState::InSync) {
             m_placeholders->setInSync(relativePath, true);

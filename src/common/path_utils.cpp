@@ -15,6 +15,8 @@
 #include <QDir>
 #include <QFileInfo>
 
+#include <filesystem>
+
 #ifdef Q_OS_WIN
 #include <windows.h>
 #endif
@@ -47,6 +49,86 @@ bool PathUtils::isSameOrDescendant(const QString &ancestor, const QString &candi
         return true;
     }
     return c.startsWith(a + QLatin1Char('/'));
+}
+
+namespace fs = std::filesystem;
+
+namespace
+{
+bool safeEntry(const fs::path &path, bool allowCloud)
+{
+#ifdef Q_OS_WIN
+    const DWORD attrs = GetFileAttributesW(path.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+        return false;
+    }
+    if (!(attrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        return true;
+    }
+    if (!allowCloud) {
+        return false;
+    }
+    // Cloud placeholders can be parents of an imported tree. Open the
+    // reparse point itself, never the target of a symlink or junction.
+    HANDLE handle = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    FILE_ATTRIBUTE_TAG_INFO info{};
+    const bool ok = GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &info, sizeof(info));
+    CloseHandle(handle);
+    return ok && (info.ReparseTag & ~IO_REPARSE_TAG_CLOUD_MASK) == IO_REPARSE_TAG_CLOUD;
+#else
+    Q_UNUSED(allowCloud);
+    std::error_code error;
+    const auto status = fs::symlink_status(path, error);
+    return !error && (fs::is_regular_file(status) || fs::is_directory(status));
+#endif
+}
+
+bool safeDescendant(const fs::path &root, const fs::path &path, bool allowCloud)
+{
+    if (!root.is_absolute() || !path.is_absolute() || !safeEntry(root, allowCloud)) {
+        return false;
+    }
+    const auto relative = path.lexically_relative(root);
+    if (relative.empty() || relative == ".") {
+        return false;
+    }
+    auto current = root;
+    for (const auto &part : relative) {
+        if (part.empty() || part == "." || part == ".." || !safeEntry(current /= part, allowCloud)) {
+            return false;
+        }
+    }
+    return true;
+}
+}
+
+bool PathUtils::isSafeImportPath(const QString &root, const QString &path)
+{
+    return safeDescendant(QFileInfo(root).filesystemFilePath(), QFileInfo(path).filesystemFilePath(), true);
+}
+
+bool PathUtils::isSafeRemovalTree(const QString &root, const QString &path)
+{
+    const auto target = QFileInfo(path).filesystemFilePath();
+    if (!safeDescendant(QFileInfo(root).filesystemFilePath(), target, false)) {
+        return false;
+    }
+    std::error_code error;
+    if (!fs::is_directory(target, error)) {
+        return !error;
+    }
+    fs::recursive_directory_iterator it(target, error);
+    while (!error && it != fs::recursive_directory_iterator()) {
+        if (!safeEntry(it->path(), false)) {
+            return false;
+        }
+        it.increment(error);
+    }
+    return !error;
 }
 
 QUrl PathUtils::canonicalizeRemoteUrl(const QUrl &url)

@@ -31,6 +31,11 @@ public:
     /** True if @p candidate is equal to or under @p ancestor (normalized keys). */
     static bool isSameOrDescendant(const QString &ancestor, const QString &candidate);
 
+    /** Existing strict descendant; links and junctions in any component are refused. */
+    static bool isSafeImportPath(const QString &root, const QString &path);
+    /** Like isSafeImportPath, also refusing reparse points and links in the entire subtree. */
+    static bool isSafeRemovalTree(const QString &root, const QString &path);
+
     /** Protocol-aware remote URL canonicalization (does not lowercase remote paths). */
     static QUrl canonicalizeRemoteUrl(const QUrl &url);
 

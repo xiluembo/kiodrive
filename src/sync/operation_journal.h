@@ -16,6 +16,8 @@
 #include "metadata/metadata_store.h"
 
 #include <QObject>
+#include <QQueue>
+#include <functional>
 
 namespace KIODrive
 {
@@ -33,6 +35,9 @@ class OperationJournal : public QObject
 public:
     OperationJournal(MetadataStore *store, KioBackend *backend, MountRegistry *mounts, QObject *parent = nullptr);
 
+    /** Run engine mutations in order, including across KIO's nested event loops. */
+    void enqueue(std::function<void()> mutation);
+
     QUuid beginRename(const QUuid &mountId, const QUuid &itemId, const QString &srcPath, const QString &destPath);
     QUuid beginDelete(const QUuid &mountId, const QUuid &itemId, const QString &remotePath);
     QUuid beginUpload(const QUuid &mountId, const QUuid &itemId, const QString &localPath, const QString &remotePath);
@@ -48,6 +53,15 @@ Q_SIGNALS:
     void operationFailed(const QUuid &operationId, const QString &error);
 
 private:
+    QUuid renameNow(const QUuid &mountId, const QUuid &itemId, const QString &srcPath, const QString &destPath);
+    QUuid deleteNow(const QUuid &mountId, const QUuid &itemId, const QString &remotePath);
+    QUuid uploadNow(const QUuid &mountId, const QUuid &itemId, const QString &localPath, const QString &remotePath);
+    QUuid mkdirNow(const QUuid &mountId, const QUuid &itemId, const QString &remotePath);
+    /** Stat, mkdir, and stat again. Success requires a directory; a file or a persistent error fails. */
+    bool createDirectory(const QUrl &url);
+
+    QQueue<std::function<void()>> m_mutations;
+    bool m_draining = false;
     MetadataStore *m_store = nullptr;
     KioBackend *m_backend = nullptr;
     MountRegistry *m_mounts = nullptr;

@@ -11,6 +11,7 @@ ecm_add_tests(
     test_name_mapper.cpp
     test_mock_kio.cpp
     test_metadata_store.cpp
+    test_path_safety.cpp
     LINK_LIBRARIES
         kiodrive_common
         kiodrive_metadata
@@ -30,6 +31,13 @@ ecm_add_test(
     test_transfer_data_contract.cpp
     LINK_LIBRARIES
         kiodrive_cloudfiles
+        Qt6::Test
+)
+
+ecm_add_test(
+    test_operation_journal.cpp
+    LINK_LIBRARIES
+        kiodrive_sync
         Qt6::Test
 )
 

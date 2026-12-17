@@ -466,10 +466,12 @@ QVector<ItemRecord> MetadataStore::itemsWithRemotePathPrefix(const QUuid &mountI
     }
     QSqlQuery query(m_db);
     query.prepare(QStringLiteral(
-        "SELECT * FROM items WHERE mount_id=? AND (remote_path=? OR remote_path LIKE ?)"));
+        "SELECT * FROM items WHERE mount_id=? AND (remote_path=? OR instr(remote_path, ?)=1)"));
     query.addBindValue(mountId.toString(QUuid::WithoutBraces));
     query.addBindValue(normalized);
-    query.addBindValue(QString(normalized + QLatin1String("/%")));
+    // Literal, case-sensitive component boundary. LIKE treats '_' and '%' as
+    // wildcards and also matches ASCII case variants on case-sensitive remotes.
+    query.addBindValue(normalized.endsWith(QLatin1Char('/')) ? normalized : normalized + QLatin1Char('/'));
     if (!query.exec()) {
         return items;
     }

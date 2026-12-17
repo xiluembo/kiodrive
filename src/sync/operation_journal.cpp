@@ -13,6 +13,7 @@
 #include "operation_journal.h"
 
 #include "common/logging.h"
+#include "common/path_utils.h"
 #include "kio/kio_backend.h"
 #include "mounts/mount_registry.h"
 
@@ -27,6 +28,17 @@
 namespace KIODrive
 {
 
+namespace
+{
+bool safeRemoval(const MountInfo &mount, const QUrl &target)
+{
+    if (mount.remoteUrl.isLocalFile()) {
+        return PathUtils::isSafeRemovalTree(mount.remoteUrl.toLocalFile(), target.toLocalFile());
+    }
+    return target.path() != mount.remoteUrl.path() && PathUtils::isRemoteSameOrDescendant(mount.remoteUrl, target);
+}
+}
+
 OperationJournal::OperationJournal(MetadataStore *store,
                                    KioBackend *backend,
                                    MountRegistry *mounts,
@@ -38,7 +50,76 @@ OperationJournal::OperationJournal(MetadataStore *store,
 {
 }
 
+void OperationJournal::enqueue(std::function<void()> mutation)
+{
+    // KIO *Sync helpers run a nested QEventLoop on this thread and listen to
+    // one shared signal per operation type. Another mutation started from
+    // that loop would accept this mutation's result, so it waits its turn.
+    m_mutations.enqueue(std::move(mutation));
+    if (m_draining) {
+        return;
+    }
+    m_draining = true;
+    while (!m_mutations.isEmpty()) {
+        const auto next = m_mutations.dequeue();
+        next();
+    }
+    m_draining = false;
+}
+
 QUuid OperationJournal::beginRename(const QUuid &mountId,
+                                    const QUuid &itemId,
+                                    const QString &srcPath,
+                                    const QString &destPath)
+{
+    if (m_draining) {
+        enqueue([this, mountId, itemId, srcPath, destPath] { renameNow(mountId, itemId, srcPath, destPath); });
+        return {};
+    }
+    QUuid result;
+    enqueue([&] { result = renameNow(mountId, itemId, srcPath, destPath); });
+    return result;
+}
+
+QUuid OperationJournal::beginDelete(const QUuid &mountId, const QUuid &itemId, const QString &remotePath)
+{
+    if (m_draining) {
+        enqueue([this, mountId, itemId, remotePath] { deleteNow(mountId, itemId, remotePath); });
+        return {};
+    }
+    QUuid result;
+    enqueue([&] { result = deleteNow(mountId, itemId, remotePath); });
+    return result;
+}
+
+QUuid OperationJournal::beginUpload(const QUuid &mountId,
+                                    const QUuid &itemId,
+                                    const QString &localPath,
+                                    const QString &remotePath)
+{
+    if (m_draining) {
+        enqueue([this, mountId, itemId, localPath, remotePath] {
+            uploadNow(mountId, itemId, localPath, remotePath);
+        });
+        return {};
+    }
+    QUuid result;
+    enqueue([&] { result = uploadNow(mountId, itemId, localPath, remotePath); });
+    return result;
+}
+
+QUuid OperationJournal::beginMkdir(const QUuid &mountId, const QUuid &itemId, const QString &remotePath)
+{
+    if (m_draining) {
+        enqueue([this, mountId, itemId, remotePath] { mkdirNow(mountId, itemId, remotePath); });
+        return {};
+    }
+    QUuid result;
+    enqueue([&] { result = mkdirNow(mountId, itemId, remotePath); });
+    return result;
+}
+
+QUuid OperationJournal::renameNow(const QUuid &mountId,
                                     const QUuid &itemId,
                                     const QString &srcPath,
                                     const QString &destPath)
@@ -91,6 +172,11 @@ QUuid OperationJournal::beginRename(const QUuid &mountId,
         qCWarning(KIODRIVE_SYNC_LOG) << "Remote rename first attempt failed" << result.errorString
                                      << "srcExists" << srcStat.ok << "destExists" << destStat.ok;
         if (destStat.ok && srcStat.ok) {
+            if (!safeRemoval(*mount, dest) || !safeRemoval(*mount, src)) {
+                m_store->updateOperationState(op.id, OperationState::Failed);
+                Q_EMIT operationFailed(op.id, QStringLiteral("Unsafe rename conflict removal"));
+                return op.id;
+            }
             const bool destIsDir = destStat.stat.kind == ItemKind::Directory;
             qCWarning(KIODRIVE_SYNC_LOG) << "Rename conflict; removing destination and retrying"
                                          << "destIsDir" << destIsDir << result.errorString;
@@ -176,7 +262,7 @@ QUuid OperationJournal::beginRename(const QUuid &mountId,
     return op.id;
 }
 
-QUuid OperationJournal::beginDelete(const QUuid &mountId, const QUuid &itemId, const QString &remotePath)
+QUuid OperationJournal::deleteNow(const QUuid &mountId, const QUuid &itemId, const QString &remotePath)
 {
     OperationRecord op;
     op.id = QUuid::createUuid();
@@ -199,6 +285,12 @@ QUuid OperationJournal::beginDelete(const QUuid &mountId, const QUuid &itemId, c
 
     QUrl url = mount->remoteUrl;
     url.setPath(remotePath);
+
+    if (!safeRemoval(*mount, url)) {
+        m_store->updateOperationState(op.id, OperationState::Failed);
+        Q_EMIT operationFailed(op.id, QStringLiteral("Unsafe local tree or removal outside mount"));
+        return op.id;
+    }
 
     bool isFile = true;
     if (const auto item = m_store->itemById(itemId)) {
@@ -229,10 +321,10 @@ QUuid OperationJournal::beginDelete(const QUuid &mountId, const QUuid &itemId, c
     return op.id;
 }
 
-QUuid OperationJournal::beginUpload(const QUuid &mountId,
-                                    const QUuid &itemId,
-                                    const QString &localPath,
-                                    const QString &remotePath)
+QUuid OperationJournal::uploadNow(const QUuid &mountId,
+                                  const QUuid &itemId,
+                                  const QString &localPath,
+                                  const QString &remotePath)
 {
     OperationRecord op;
     op.id = QUuid::createUuid();
@@ -365,21 +457,49 @@ bool OperationJournal::ensureRemoteParents(const QUuid &mountId, const QString &
 
         QUrl url = mount->remoteUrl;
         url.setPath(current);
-        const BackendResult st = m_backend->statSync(url);
-        if (st.ok) {
-            continue;
-        }
-        const BackendResult mk = m_backend->mkdirSync(url);
-        if (!mk.ok) {
-            qCWarning(KIODRIVE_SYNC_LOG) << "ensureRemoteParents mkdir failed" << current << mk.errorString;
+        if (!createDirectory(url)) {
+            qCWarning(KIODRIVE_SYNC_LOG) << "ensureRemoteParents failed" << current;
             return false;
         }
-        qCInfo(KIODRIVE_SYNC_LOG) << "Created remote directory" << current;
     }
     return true;
 }
 
-QUuid OperationJournal::beginMkdir(const QUuid &mountId, const QUuid &itemId, const QString &remotePath)
+bool OperationJournal::createDirectory(const QUrl &url)
+{
+    if (!m_backend) {
+        return false;
+    }
+    const BackendResult existing = m_backend->statSync(url);
+    if (existing.ok) {
+        if (existing.stat.kind == ItemKind::Directory) {
+            return true;
+        }
+        qCWarning(KIODRIVE_SYNC_LOG) << "Remote path exists but is not a directory"
+                                     << url.toDisplayString(QUrl::PreferLocalFile);
+        return false;
+    }
+
+    const BackendResult created = m_backend->mkdirSync(url);
+    if (created.ok) {
+        qCInfo(KIODRIVE_SYNC_LOG) << "Created remote directory" << url.toDisplayString(QUrl::PreferLocalFile);
+        return true;
+    }
+
+    // A concurrent creator can win between the miss and mkdir. Accept only a directory.
+    const BackendResult raced = m_backend->statSync(url);
+    if (raced.ok && raced.stat.kind == ItemKind::Directory) {
+        qCInfo(KIODRIVE_SYNC_LOG) << "Remote directory already exists" << url.toDisplayString(QUrl::PreferLocalFile)
+                                  << created.errorString;
+        return true;
+    }
+    qCWarning(KIODRIVE_SYNC_LOG) << "Remote mkdir failed" << url.toDisplayString(QUrl::PreferLocalFile)
+                                 << created.errorString << "recheckOk" << raced.ok << raced.errorString
+                                 << "recheckKind" << static_cast<int>(raced.stat.kind);
+    return false;
+}
+
+QUuid OperationJournal::mkdirNow(const QUuid &mountId, const QUuid &itemId, const QString &remotePath)
 {
     OperationRecord op;
     op.id = QUuid::createUuid();
@@ -411,19 +531,9 @@ QUuid OperationJournal::beginMkdir(const QUuid &mountId, const QUuid &itemId, co
 
     m_backend->setMountId(mountId);
     m_store->updateOperationState(op.id, OperationState::SubmittedRemote);
-
-    const BackendResult existing = m_backend->statSync(url);
-    if (existing.ok) {
-        m_store->updateItemSyncState(itemId, ItemSyncState::InSync);
-        m_store->updateOperationState(op.id, OperationState::Committed);
-        Q_EMIT operationCompleted(op.id);
-        return op.id;
-    }
-
-    const BackendResult result = m_backend->mkdirSync(url);
-    if (!result.ok) {
+    if (!createDirectory(url)) {
         m_store->updateOperationState(op.id, OperationState::Failed);
-        Q_EMIT operationFailed(op.id, result.errorString);
+        Q_EMIT operationFailed(op.id, QStringLiteral("Cannot create directory"));
         return op.id;
     }
     m_store->updateItemSyncState(itemId, ItemSyncState::InSync);
