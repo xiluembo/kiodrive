@@ -16,8 +16,8 @@ import tempfile
 import time
 
 from clients import execute
-from oracle import check_path, placeholder, verify
-from scenarios import CLIENTS, MOUNT, OUT, scenarios
+from oracle import check_mapping, check_path, verify
+from scenarios import CLIENTS, MOUNT, OUT, scenarios, validate_path
 
 
 def windows_temp():
@@ -41,6 +41,7 @@ def windows_temp():
 def seed(root, initial, adapters):
     # No write by the harness to the projection or KIO endpoint during E2E.
     for key, content in initial.items():
+        validate_path(key)
         if not adapters and key != OUT and not key.startswith(OUT + "/"):
             continue
         path = root / key
@@ -104,8 +105,7 @@ def run_case(parent, provider, client, initial, steps):
     with sandbox(parent, provider) as (root, process):
         seed(root, initial, provider is None)
         if process:
-            placeholder(root / MOUNT)
-            placeholder(root / MOUNT / "remote.dat")
+            check_mapping(root)
         tree = initial
         count = verify(root, tree, process)
         for step in steps:

@@ -49,6 +49,11 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
+For the opt-in [Windows client suite](tests/windows/README.md), use an
+interactive disposable VM. It runs Explorer, Windows PowerShell, cmd and Git
+Bash against a fresh CFAPI root and independent local KIO endpoint. There is
+also a separate NTFS-only client check that does **not** test synchronization.
+
 ## License
 
 GNU Lesser General Public License v3.0 or later. See [LICENSE](LICENSE).

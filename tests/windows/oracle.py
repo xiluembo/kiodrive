@@ -10,6 +10,7 @@ import sqlite3
 import stat
 import time
 from urllib.parse import unquote, urlsplit
+from uuid import UUID
 
 from scenarios import MOUNT, OUT
 
@@ -28,23 +29,53 @@ def check_path(path, cloud=False):
     return info
 
 
+class BasicInfo(ctypes.Structure):
+    # CF_PLACEHOLDER_BASIC_INFO with space for the maximum opaque identity.
+    _fields_ = [("pin", wintypes.DWORD), ("sync", wintypes.DWORD),
+                ("file_id", ctypes.c_int64), ("root_id", ctypes.c_int64),
+                ("length", wintypes.DWORD), ("identity", ctypes.c_ubyte * 4096)]
+
+
 def placeholder(path):
-    # Require actual Cloud Files state on the seed before the oracle hydrates it.
-    find = ctypes.WinDLL("kernel32", use_last_error=True)
-    find.FindFirstFileW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.WIN32_FIND_DATAW)]
-    find.FindFirstFileW.restype = wintypes.HANDLE
-    find.FindClose.argtypes = [wintypes.HANDLE]
-    data = wintypes.WIN32_FIND_DATAW()
-    handle = find.FindFirstFileW(str(path), ctypes.byref(data))
+    # FindFirstFile can hide the cloud reparse tag from a non-provider process.
+    # Ask CFAPI directly and compare the opaque identity with SQLite instead.
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                                   wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    info = BasicInfo()
+    query = ctypes.WinDLL("cldapi").CfGetPlaceholderInfo
+    query.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.POINTER(BasicInfo), wintypes.DWORD,
+                      ctypes.POINTER(wintypes.DWORD)]
+    query.restype = ctypes.c_long
+    # READ_ATTRIBUTES, share read/write/delete, OPEN_EXISTING, BACKUP_SEMANTICS | OPEN_REPARSE_POINT
+    handle = kernel.CreateFileW(str(path), 0x80, 7, None, 3, 0x02200000, None)
     if handle == wintypes.HANDLE(-1).value:
         raise ctypes.WinError(ctypes.get_last_error())
-    find.FindClose(handle)
-    state = ctypes.WinDLL("cldapi").CfGetPlaceholderStateFromFindData
-    state.argtypes = [ctypes.POINTER(wintypes.WIN32_FIND_DATAW)]
-    state.restype = wintypes.DWORD
-    flags = state(ctypes.byref(data))
-    if flags == 0xFFFFFFFF or not flags & 1:  # CF_PLACEHOLDER_STATE_PLACEHOLDER
-        raise AssertionError(f"Not a CFAPI placeholder: {path} (state={flags:x})")
+    try:
+        hr = query(handle, 0, ctypes.byref(info), ctypes.sizeof(info), None)
+        if hr != 0 or info.length != 42 or info.identity[0] != 1:
+            raise AssertionError(f"CfGetPlaceholderInfo {path}: hr=0x{hr & 0xffffffff:x} identity={info.length}")
+        return info.root_id, UUID(bytes=bytes(info.identity[2:18])), UUID(bytes=bytes(info.identity[18:34]))
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def check_mapping(root):
+    mount = root / MOUNT
+    mount_identity = placeholder(mount)
+    # Enumerate the directory to trigger FETCH_PLACEHOLDERS before opening the seed.
+    if "remote.dat" not in {entry.name for entry in mount.iterdir()}:
+        raise AssertionError("CFAPI did not project the backend seed")
+    seed_identity = placeholder(mount / "remote.dat")
+    with contextlib.closing(sqlite3.connect((root / "metadata.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
+        mount_id, = db.execute("SELECT id FROM mounts").fetchone()
+        seed_id, = db.execute("SELECT id FROM items WHERE windows_name='remote.dat'").fetchone()
+    mount_uuid = UUID(mount_id)
+    if (mount_identity[1:] != (mount_uuid, mount_uuid)
+            or seed_identity != (mount_identity[0], mount_uuid, UUID(seed_id))):
+        raise AssertionError(f"CFAPI/SQLite identity mismatch: {mount_identity}, {seed_identity}")
 
 
 def digest(data):

@@ -4,6 +4,7 @@
 
 from dataclasses import dataclass
 from pathlib import PurePosixPath
+import re
 
 MOUNT = "sync/Fixture"
 DEEP = MOUNT + "/level/deep"
@@ -13,12 +14,40 @@ CLIENTS = ("explorer", "powershell", "cmd", "git-bash")
 Tree = dict[str, bytes | None]  # None = directory, including empty directories
 
 
+def validate_path(path):
+    # Closed set of fixture roots and literal names. No devices, drives, glob
+    # characters, alternate streams, traversal or cmd expansion/quoting syntax.
+    if not any(path == root or path.startswith(root + "/") for root in (MOUNT, OUT)):
+        raise ValueError(f"Not a fixture path: {path}")
+    for part in path.split("/"):
+        if (not re.fullmatch(r"[\w -][\w .-]*", part) or part.endswith((".", " "))
+                or re.fullmatch(r"CON|NUL|PRN|AUX|(?:COM|LPT)[0-9¹²³]", part.split(".")[0].strip(), re.I)):
+            raise ValueError(f"Unsafe fixture name: {path}")
+
+
 @dataclass(frozen=True)
 class Step:
     action: str
     source: str
     destination: str = ""  # directory for copy/move; new leaf for rename
     batch: tuple[str, ...] = ()
+
+    def __post_init__(self):
+        validate_path(self.source)
+        if self.action in ("copy", "move"):
+            validate_path(self.destination)
+        elif self.action == "rename":
+            validate_path(OUT + "/" + self.destination)
+            if "/" in self.destination:
+                raise ValueError("Expected a leaf name")
+        elif self.action not in ("append", "delete") or self.destination:
+            raise ValueError(self.action)
+        if self.batch:
+            if self.action not in ("copy", "move") or not all(
+                    re.fullmatch(r"part-[0-9]{2}\.dat", name) for name in self.batch):
+                raise ValueError("Invalid batch")
+        elif self.source in (MOUNT, OUT):
+            raise ValueError("Cannot act on fixture roots")
 
     @property
     def sources(self):
